@@ -93,8 +93,10 @@ Mở http://127.0.0.1:8765, nhập URL, bấm **Tìm brand**. Có thể mở th�
 - `BRAND_API_KEY` (tùy chọn, mặc định để trống = không cần key): khi đặt, mọi route `/api/*` cần header
   `X-API-Key`; trang web, `/health`, `/docs` vẫn mở.
 - Extension: URL backend (và API key nếu có) đặt trong popup (**Kết nối backend**), mặc định `http://127.0.0.1:8765`.
-- `extension/background.js`: `OPEN_IN_BACKGROUND` (mở tab ChatGPT mà không chuyển sang), `JOB_TIMEOUT_MS`,
-  `PAUSE_BETWEEN_JOBS_MS`.
+- `extension/background.js`: `KEEP_IN_FRONT` (mặc định bật: trong lúc tra, cứ `FOCUS_MS` lại đưa tab ChatGPT và cửa
+  sổ Chrome của nó lên trước, kể cả khi cửa sổ bị thu nhỏ hay bị che, vì Chrome ngừng vẽ tab bị ẩn làm ChatGPT đứng im;
+  xong việc thì trả lại tab bạn đang xem), `OPEN_IN_BACKGROUND` (mở tab ChatGPT mà không chuyển sang, chỉ có tác dụng
+  khi tắt `KEEP_IN_FRONT`), `JOB_TIMEOUT_MS`, `PAUSE_BETWEEN_JOBS_MS`.
 
 ## Test
 

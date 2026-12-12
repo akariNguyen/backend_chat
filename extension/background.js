@@ -8,7 +8,13 @@ const POLL_MS = 3000;
 const HEARTBEAT_MS = 20000;                         // also keeps the service worker alive
 const JOB_TIMEOUT_MS = 4 * 60 * 1000;               // under the backend's 5-minute limit
 const PAUSE_BETWEEN_JOBS_MS = 5000;
-const OPEN_IN_BACKGROUND = false;                   // true: ChatGPT tab opens without switching to it
+const OPEN_IN_BACKGROUND = false;                   // true: ChatGPT tab opens without switching to it (only with KEEP_IN_FRONT off)
+// Chrome stops drawing a tab that sits under another tab, or in a window that is minimized or covered:
+// ChatGPT then stalls (the question is not sent, the answer never appears) and the job fails. So while a job
+// runs, the worker keeps its ChatGPT tab shown and brings that Chrome window to the front every FOCUS_MS,
+// then switches back to the tab you were on. Same approach as crawl_reel's reel_ai worker.
+const KEEP_IN_FRONT = true;
+const FOCUS_MS = 2500;
 const VERSION = chrome.runtime.getManifest().version;
 
 let busy = false;
@@ -16,6 +22,7 @@ let polling = false;
 let current = null;                                 // { id, url, tabId, cancelled }
 let lastJobEndedAt = 0;
 let lastBackendError = null;
+let focusTimer = null;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -130,17 +137,48 @@ async function runInTab(tabId, func, args = []) {
   return injection?.result;
 }
 
+// ---- keep the ChatGPT tab and its window in front while a job runs ----
+async function bringToFront(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || !focusTimer || current?.tabId !== tabId) return;
+  const win = await chrome.windows.get(tab.windowId).catch(() => null);
+  const windowBehind = Boolean(win) && (!win.focused || win.state === "minimized");
+  if (tab.active && !windowBehind) return;
+  // The job may have ended while the tab was being read: do not switch back to a tab that is being closed.
+  if (!focusTimer || current?.tabId !== tabId) return;
+  if (!tab.active) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+  if (windowBehind) {
+    await chrome.windows.update(tab.windowId, win.state === "minimized" ? { focused: true, state: "normal" } : { focused: true })
+      .catch(() => {});
+  }
+}
+
+function startKeepingInFront(tabId) {
+  if (!KEEP_IN_FRONT) return;
+  stopKeepingInFront();
+  focusTimer = setInterval(() => void bringToFront(tabId).catch(() => {}), FOCUS_MS);
+  void bringToFront(tabId).catch(() => {});
+}
+
+function stopKeepingInFront() {
+  if (focusTimer) clearInterval(focusTimer);
+  focusTimer = null;
+}
+
 async function processJob(job, workerId) {
   current = { id: job.id, url: job.url, tabId: null, cancelled: false };
   await log(`Nhận việc ${job.id}: ${job.url}`);
   await setState({ status: "busy", jobId: job.id, jobUrl: job.url, jobStartedAt: Date.now() });
   heartbeat();
   const deadline = Date.now() + JOB_TIMEOUT_MS;
+  // The tab you were on, so it can be shown again once the ChatGPT tab is closed.
+  const [previousTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
   try {
     const url = `${CHATGPT_URL}?hints=search&q=${encodeURIComponent(job.prompt)}`;
-    const tab = await chrome.tabs.create({ url, active: !OPEN_IN_BACKGROUND });
+    const tab = await chrome.tabs.create({ url, active: KEEP_IN_FRONT || !OPEN_IN_BACKGROUND });
     current.tabId = tab.id;
     await chrome.storage.local.set({ jobTab: { tabId: tab.id, jobId: job.id } });
+    startKeepingInFront(tab.id);
     await waitTabLoaded(tab.id, 45000);
 
     let injections = 0;
@@ -181,7 +219,15 @@ async function processJob(job, workerId) {
     await log(`Lỗi ${job.id}: ${message}`);
     await api("POST", `/api/worker/jobs/${job.id}/fail`, { worker_id: workerId, error: message }).catch(() => {});
   } finally {
-    if (current?.tabId != null) await chrome.tabs.remove(current.tabId).catch(() => {});
+    stopKeepingInFront();
+    if (current?.tabId != null) {
+      const jobTab = await chrome.tabs.get(current.tabId).catch(() => null);
+      await chrome.tabs.remove(current.tabId).catch(() => {});
+      // Show your tab again, only if the ChatGPT tab was still the one shown in that window.
+      if (KEEP_IN_FRONT && jobTab?.active && previousTab?.id != null && previousTab.windowId === jobTab.windowId) {
+        await chrome.tabs.update(previousTab.id, { active: true }).catch(() => {});
+      }
+    }
   }
 }
 
