@@ -86,6 +86,34 @@ Mở http://127.0.0.1:8765, nhập URL, bấm **Tìm brand**. Có thể mở th�
 | POST | `/api/worker/heartbeat` | Worker báo online, nhận lệnh hủy |
 | POST | `/api/prompt`, `/api/brand/parse` | Soạn câu hỏi / đọc một câu trả lời dán tay |
 
+### Kiểm tra với BKB (Brand Knowledge Base)
+
+Backend giữ BKB (bephishing) gửi kèm URL những thương hiệu BKB có thể là thương hiệu của trang:
+
+```json
+POST /api/jobs
+{"url": "https://paypal-verify.example.org/",
+ "bkb_candidates": [{"brand_id": "lookup:Q483959", "name": "PayPal", "aliases": ["PayPal Holdings"],
+                     "domains": ["paypal.com"], "reason": "name"}]}
+```
+
+- Tối đa 12 thương hiệu. Không gửi `bkb_candidates` = không kiểm tra BKB (như trước); gửi `[]` = BKB không có
+  thương hiệu nào giống URL này.
+- Danh sách được đưa vào câu hỏi (mỗi thương hiệu một dòng JSON) và ChatGPT trả thêm `bkb_brand_id`. Câu hỏi
+  dài quá 6000 ký tự (link ChatGPT) thì bỏ bớt các thương hiệu cuối danh sách.
+- Kết quả có thêm khối `bkb`:
+
+  | `status` | Nghĩa |
+  |---|---|
+  | `IN_BKB` | Thương hiệu tìm được là một thương hiệu đã gửi: `brand_id`, `brand_name`, `matched_by` = `chatgpt` (ChatGPT chọn id), `domain` (trùng domain chính thức) hoặc `name` (trùng tên) |
+  | `NOT_IN_BKB` | Không phải thương hiệu nào trong danh sách đã gửi |
+  | `UNKNOWN` | Không nhận ra thương hiệu |
+  | `NOT_CHECKED` | Việc không kèm `bkb_candidates` |
+
+  `bkb_brand_id` của ChatGPT chỉ được nhận khi nằm trong danh sách đã gửi. Backend này không giữ BKB: bên gọi
+  so lại với toàn bộ BKB của mình và quyết định cuối cùng.
+- `/api/prompt` và `/api/brand/parse` cũng nhận `bkb_candidates`. DB việc cũ tự được thêm cột `bkb`.
+
 ## Cấu hình
 
 - `backend\.env` (mẫu: `backend\.env.example`, không đưa lên git): `BRAND_API_HOST` (`127.0.0.1` = chỉ máy

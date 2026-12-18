@@ -154,6 +154,19 @@ function domainBadge(r) {
   return el("span", { class: "badge", text: "Chưa rõ domain" });
 }
 
+// Present only when the caller sent brands of its Brand Knowledge Base (BKB) with the job.
+function bkbBadge(r) {
+  const bkb = r.bkb;
+  if (!bkb || bkb.status === "NOT_CHECKED" || bkb.status === "UNKNOWN") return null;
+  if (bkb.status === "IN_BKB") {
+    const how = { chatgpt: "ChatGPT chọn", domain: "trùng domain", name: "trùng tên" }[bkb.matched_by] || "";
+    return el("span", { class: "badge good", title: `${bkb.brand_id}${how ? " · " + how : ""}`,
+                        text: `Có trong BKB: ${bkb.brand_name}` });
+  }
+  return el("span", { class: "badge bad", title: `Đã so với ${bkb.candidates_sent} thương hiệu BKB gửi kèm`,
+                      text: "Chưa có trong BKB" });
+}
+
 const row = (title, content) => (content ? el("div", { class: "row" }, [el("h2", { text: title }), content]) : null);
 const chips = (items) => (items?.length ? el("div", { class: "chips" }, items.map((t) => el("span", { class: "chip", text: t }))) : null);
 
@@ -180,7 +193,8 @@ function render(r) {
       domainBadge(r),
       el("span", { class: "badge" + (r.confidence === "HIGH" ? " good" : ""), text: `Tin cậy: ${r.confidence}` }),
       el("span", { class: "badge", text: r.registered_domain }),
-    ]),
+      bkbBadge(r),
+    ].filter(Boolean)),
     r.description ? el("p", { text: r.description }) : "",
   );
   const sources = (r.sources || []).filter(isHttp).slice(0, 8);

@@ -33,6 +33,9 @@ class JobStore:
                 CREATE TABLE IF NOT EXISTS workers (
                     id TEXT PRIMARY KEY, last_seen REAL NOT NULL, status TEXT, job_id TEXT, version TEXT);
             """)
+            # Older databases have no bkb column (BKB brands sent with the job, JSON).
+            if "bkb" not in {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}:
+                self.db.execute("ALTER TABLE jobs ADD COLUMN bkb TEXT")
             # A job running when the backend stopped can no longer be answered.
             self.db.execute("UPDATE jobs SET status='error', error=?, finished_at=? WHERE status='running'",
                             ("Backend khởi động lại khi việc đang chạy", time.time()))
@@ -44,10 +47,13 @@ class JobStore:
             return None
         job = dict(row)
         job["result"] = json.loads(job["result"]) if job.get("result") else None
+        bkb = job.pop("bkb", None)
+        job["bkb_candidates"] = json.loads(bkb) if bkb else None      # None = the caller sent no BKB info
         if not with_details:
             result = job.pop("result")
             job.pop("answer", None)
             job.pop("prompt", None)
+            job.pop("bkb_candidates", None)
             job["brand_name"] = (result or {}).get("brand_name")
             job["domain_in_official_list"] = (result or {}).get("domain_in_official_list")
         return job
@@ -58,7 +64,7 @@ class JobStore:
                         (f"Worker không trả kết quả sau {JOB_TIMEOUT_S // 60} phút", time.time(), cutoff))
 
     # ------------------------------------------------------------ web page side
-    def create(self, url: str, title: str | None, prompt: str) -> dict:
+    def create(self, url: str, title: str | None, prompt: str, bkb_candidates: list[dict] | None = None) -> dict:
         with self.lock, self.db:
             self._expire()
             same = self.db.execute("SELECT * FROM jobs WHERE url=? AND status IN ('pending','running') "
@@ -66,8 +72,9 @@ class JobStore:
             if same:                                     # the same URL is already queued: reuse it
                 return self._row(same)
             job_id = uuid.uuid4().hex[:12]
-            self.db.execute("INSERT INTO jobs (id, url, title, prompt, status, created_at) VALUES (?,?,?,?,?,?)",
-                            (job_id, url, title, prompt, "pending", time.time()))
+            bkb = None if bkb_candidates is None else json.dumps(bkb_candidates, ensure_ascii=False)
+            self.db.execute("INSERT INTO jobs (id, url, title, prompt, status, created_at, bkb) VALUES (?,?,?,?,?,?,?)",
+                            (job_id, url, title, prompt, "pending", time.time(), bkb))
             return self._row(self.db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
 
     def get(self, job_id: str) -> dict | None:

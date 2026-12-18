@@ -53,7 +53,7 @@ async def lifespan(app: FastAPI):
         yield
 
 
-app = FastAPI(title="Brand Search API", version="5.0.0", lifespan=lifespan)
+app = FastAPI(title="Brand Search API", version="5.1.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
 
@@ -101,6 +101,29 @@ class PageInfo(BaseModel):
     error: str | None = None
 
 
+class BKBCandidate(BaseModel):
+    """A brand of the caller's Brand Knowledge Base that may be the brand of the URL."""
+    brand_id: str = Field(min_length=1, max_length=64, examples=["lookup:Q1065975"])
+    name: str = Field(min_length=1, max_length=200)
+    aliases: list[str] = Field(default_factory=list, max_length=30)
+    domains: list[str] = Field(default_factory=list, max_length=30)
+    reason: str | None = Field(None, max_length=20, description="why the caller picked it: domain | name")
+
+
+BKB_FIELD = Field(None, max_length=lookup.MAX_BKB_CANDIDATES,
+                  description="BKB brands that may be this site's brand. Omit = no BKB check; [] = the BKB "
+                              "has no brand that looks like this URL")
+
+
+class BKBResult(BaseModel):
+    status: str = Field(description="IN_BKB | NOT_IN_BKB (none of the brands sent) | UNKNOWN (no brand found) | "
+                                    "NOT_CHECKED (the job had no bkb_candidates)")
+    brand_id: str | None = None
+    brand_name: str | None = None
+    matched_by: str | None = Field(None, description="chatgpt | domain | name")
+    candidates_sent: int = 0
+
+
 class BrandResult(BaseModel):
     input_url: str
     registered_domain: str
@@ -117,18 +140,21 @@ class BrandResult(BaseModel):
     logo_errors: list[LogoError]
     sources: list[str]
     page: PageInfo
+    bkb: BKBResult | None = Field(None, description="is the brand one of the BKB brands sent with the job")
     elapsed_ms: int
 
 
 class JobRequest(BaseModel):
     url: str = Field(min_length=3, max_length=2048, examples=["https://www.vietcombank.com.vn/"])
     title: str | None = Field(None, max_length=1000, description="page title if known (sent by the extension popup)")
+    bkb_candidates: list[BKBCandidate] | None = BKB_FIELD
 
 
 class Job(BaseModel):
     id: str
     url: str
     title: str | None = None
+    bkb_candidates: list[BKBCandidate] | None = None
     status: str = Field(description="pending | running | done | error | cancelled")
     worker_id: str | None = None
     created_at: float
@@ -187,6 +213,7 @@ class WorkerInfo(BaseModel):
 class PromptRequest(BaseModel):
     url: str = Field(min_length=3, max_length=2048)
     title: str | None = Field(None, max_length=1000)
+    bkb_candidates: list[BKBCandidate] | None = BKB_FIELD
 
 
 class PromptResult(BaseModel):
@@ -199,6 +226,7 @@ class PromptResult(BaseModel):
 class ParseRequest(BaseModel):
     url: str = Field(min_length=3, max_length=2048)
     answer: str = Field(min_length=2, max_length=200_000, description="ChatGPT's answer")
+    bkb_candidates: list[BKBCandidate] | None = BKB_FIELD
 
 
 def _fail(exc: lookup.LookupFailed):
@@ -223,8 +251,9 @@ async def create_job(request: JobRequest):
         url = lookup.checked_url(request.url)
     except lookup.LookupFailed as exc:
         _fail(exc)
-    prompt = lookup.build_prompt(url, request.title)["prompt"]
-    return app.state.jobs.create(url, request.title, prompt)
+    candidates = lookup.clean_candidates(request.bkb_candidates)
+    prompt = lookup.build_prompt(url, request.title, candidates)["prompt"]
+    return app.state.jobs.create(url, request.title, prompt, candidates)
 
 
 @app.get("/api/jobs", response_model=list[JobSummary])
@@ -270,7 +299,7 @@ async def submit_answer(job_id: str, body: WorkerAnswer):
     if not job:
         raise HTTPException(409, "Việc này không còn chạy (đã hủy, hết giờ hoặc của worker khác)")
     try:
-        result = await lookup.analyze_answer(app.state.http, job["url"], body.answer)
+        result = await lookup.analyze_answer(app.state.http, job["url"], body.answer, job["bkb_candidates"])
     except lookup.LookupFailed as exc:
         store.finish(job_id, body.worker_id, answer=body.answer, error=exc.message)
         return {"status": "error", "error": exc.message}
@@ -293,7 +322,7 @@ async def heartbeat(body: Heartbeat):
 @app.post("/api/prompt", response_model=PromptResult)
 async def make_prompt(request: PromptRequest):
     try:
-        return lookup.build_prompt(lookup.checked_url(request.url), request.title)
+        return lookup.build_prompt(lookup.checked_url(request.url), request.title, request.bkb_candidates)
     except lookup.LookupFailed as exc:
         _fail(exc)
 
@@ -301,7 +330,7 @@ async def make_prompt(request: PromptRequest):
 @app.post("/api/brand/parse", response_model=BrandResult)
 async def parse_chatgpt_answer(request: ParseRequest):
     try:
-        return await lookup.analyze_answer(app.state.http, request.url, request.answer)
+        return await lookup.analyze_answer(app.state.http, request.url, request.answer, request.bkb_candidates)
     except lookup.LookupFailed as exc:
         _fail(exc)
 
